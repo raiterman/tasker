@@ -1,7 +1,7 @@
 "use client";
 
-import { ArrowRight, Check, Pencil } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { ArrowRight, Check, Loader2, Pencil } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { AUTH_BUTTON, AUTH_TITLE, AuthField, AuthShell, AuthStep, CodeField } from "@/components/AuthScreen";
 import { PhoneField } from "@/components/ui/PhoneField";
 import { api, type ApiCompany, ApiError, type ApiUser, getToken, setToken } from "@/lib/api";
@@ -77,6 +77,7 @@ function Login({ phone, onPhone, onJoin, onIn }: { phone: string; onPhone: (v: s
   const [remember, setRemember] = useState(true);
   const [err, setErr] = useState("");
   const [unknown, setUnknown] = useState(false);
+  const [linking, setLinking] = useState(false);   // WhatsApp is off and this is an owner: a QR instead of a code
   const [sending, setSending] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
@@ -97,6 +98,7 @@ function Login({ phone, onPhone, onJoin, onIn }: { phone: string; onPhone: (v: s
       setCode("");
       setSent({ until: at + r.expires_in * 1000, resend: at + r.resend_in * 1000 });
     } catch (e: any) {
+      if (e instanceof ApiError && e.reason === "link_whatsapp") { setSent(null); setLinking(true); return; }
       setErr(e.message);
       setUnknown(e instanceof ApiError && e.reason === "not_registered");
     } finally {
@@ -116,6 +118,7 @@ function Login({ phone, onPhone, onJoin, onIn }: { phone: string; onPhone: (v: s
     }
   }
 
+  if (linking) return <LinkWhatsApp phone={phone} onBack={() => setLinking(false)} onIn={onIn} />;
   if (!sent) {
     return (
       <AuthStep key="phone" step={1} of={2} title={ui("Hesabınıza daxil olun")} hint={ui("Giriş kodunu WhatsApp ilə göndərəcəyik.")} error={err} action={ui("Kod göndər")} ready={phoneReady(phone)} onSubmit={send}
@@ -150,6 +153,67 @@ function Login({ phone, onPhone, onJoin, onIn }: { phone: string; onPhone: (v: s
         </span>
       </label>
     </AuthStep>
+  );
+}
+
+/** No code can be sent, so the owner scans a QR with the WhatsApp of this number: that links the system and signs in at once. */
+function LinkWhatsApp({ phone, onBack, onIn }: { phone: string; onBack: () => void; onIn: () => Promise<void> }) {
+  const [state, setState] = useState<"starting" | "qr" | "wrong" | "expired" | "done">("starting");
+  const [qr, setQr] = useState("");
+  const [err, setErr] = useState("");
+  const [round, setRound] = useState(0);
+  const enter = useRef(onIn);
+  enter.current = onIn;
+
+  useEffect(() => {
+    let live = true, timer = 0, id = "";
+    setState("starting"); setQr(""); setErr("");
+    const look = async () => {
+      try {
+        if (!id) id = (await api<{ id: string }>("POST", "/auth/whatsapp-link", { phone })).id;
+        const r = await api<{ state: typeof state; qr_data_url?: string | null; token?: string }>("POST", "/auth/whatsapp-link/status", { id });
+        if (!live) return;
+        setErr("");
+        setState(r.state);
+        setQr(r.qr_data_url || "");
+        if (r.state === "done" && r.token) {
+          setToken(r.token);
+          keepPhone(phone);
+          await enter.current();
+          return;
+        }
+        if (r.state === "wrong" || r.state === "expired") return;
+      } catch (e: any) {
+        if (!live) return;
+        if (e instanceof ApiError && e.reason === "connected") return onBack();   // linked in the meantime: a code can be sent again
+        setErr(e.message);
+        if (!id) { setState("expired"); return; }
+      }
+      timer = window.setTimeout(look, 2000);
+    };
+    void look();
+    return () => { live = false; clearTimeout(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phone, round]);
+
+  const over = state === "wrong" || state === "expired";
+  return (
+    <div className="auth-step">
+      <h1 className={AUTH_TITLE}>{ui(state === "done" ? "WhatsApp qoşuldu" : "WhatsApp-ı qoşun")}</h1>
+      <p className="mt-2.5 text-[15px] leading-relaxed text-ink-2">{ui("WhatsApp qoşulu deyil, ona görə kod göndərmək olmur. QR kodu bu nömrənin WhatsApp-ı ilə oxudun, dərhal daxil olacaqsınız:")} <span className="whitespace-nowrap font-medium text-ink tabular">{prettyPhone(phone)}</span></p>
+      <div aria-live="polite" className="mt-7 flex h-[248px] w-[248px] items-center justify-center rounded-2xl border border-line bg-[#fff]">
+        {state === "done" ? <Check size={56} className="text-lilac-deep" aria-hidden />
+          : over ? <button type="button" onClick={() => setRound((n) => n + 1)} className="h-11 rounded-xl px-4 text-[14px] font-semibold text-lilac-ink hover:bg-lilac/50">{ui("Yeni QR kod")}</button>
+          : qr ? <img src={qr} alt={ui("WhatsApp QR kodu")} className="h-[224px] w-[224px]" />
+          : <Loader2 size={26} className="animate-spin text-ink-3" aria-label={ui("QR kod hazırlanır…")} />}
+      </div>
+      <p className="mt-5 text-[14px] leading-relaxed text-ink-2">{ui("Telefonda WhatsApp-ı açın: Parametrlər, Bağlı cihazlar, Cihaz bağla. Sonra bu kodu oxudun.")}</p>
+      <p className="mt-2 text-[13px] leading-relaxed text-ink-3 md:hidden">{ui("Bu telefonun ekranını özü oxuda bilməz: bu səhifəni kompüterdə açın.")}</p>
+      <p role="alert" className="mt-3 min-h-5 text-[13.5px] font-medium leading-5 text-rose-ink">
+        {err || (state === "wrong" ? ui("QR kod başqa nömrənin WhatsApp-ı ilə oxundu. Yazdığınız nömrənin telefonu ilə yenidən oxudun.") : state === "expired" ? ui("QR kodun vaxtı bitdi.") : "")}
+      </p>
+      <button type="button" onClick={onBack} className={QUIET}>{ui("Nömrəni dəyiş")}</button>
+    </div>
   );
 }
 

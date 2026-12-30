@@ -12,6 +12,7 @@ const cyrillic = Onest({ subsets: ["cyrillic"], variable: "--font-onest", displa
 export const metadata: Metadata = {
   title: "Tasker",
   description: "Tasker — task assignment, voice reminders, and team planning.",
+  other: { google: "notranslate" },   // Tasker translates itself; the browser doing it too garbles the page
   manifest: "/manifest.webmanifest",
   icons: { icon: "/icon-192.png", apple: "/icon-192.png" },
   appleWebApp: { capable: true, title: "Tasker" },
@@ -22,7 +23,7 @@ export const viewport: Viewport = { width: "device-width", initialScale: 1, view
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${body.variable} ${display.variable} ${cyrillic.variable}`} suppressHydrationWarning>
+    <html lang="az" translate="no" className={`${body.variable} ${display.variable} ${cyrillic.variable}`} suppressHydrationWarning>
       <body className="font-sans antialiased">
         <Script
           id="jarwis-theme-init"

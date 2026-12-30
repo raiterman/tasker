@@ -8,7 +8,8 @@ import { Modal } from "@/components/ui/Modal";
 import { api } from "@/lib/api";
 import { newProgram, type Program, type ProgramFields } from "@/lib/programs";
 import { dayDate, dayKey } from "@/lib/tasks";
-import { ui } from "@/lib/ui";
+import { useTranslated } from "@/lib/translate";
+import { ui, uiLang } from "@/lib/ui";
 import { shortDay } from "@/lib/when";
 
 type Props = { companyId: string; meId: string; tick: number; onChanged: () => void };
@@ -23,6 +24,7 @@ export function ProgramsView({ companyId, meId, tick, onChanged }: Props) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const today = dayKey();
+  const inMine = useTranslated((list || []).flatMap((p) => [p.title, p.description]), uiLang());
 
   const load = useCallback(async () => {
     try { setList(await api<Program[]>("GET", `/programs?company_id=${companyId}`)); setErr(""); }
@@ -49,12 +51,12 @@ export function ProgramsView({ companyId, meId, tick, onChanged }: Props) {
     const mine = new Set(p.my_days), due = p.days.includes(today), done = mine.has(today), ended = p.end_day < today;
     const people = [...p.people].sort((a, b) => b.done - a.done);
     return (
-      <article key={p.id} aria-label={p.title} className="rounded-[22px] border border-line bg-white p-4 md:p-5">
+      <article key={p.id} aria-label={inMine(p.title)} className="rounded-[22px] border border-line bg-white p-4 md:p-5">
         <div className="flex items-start gap-3">
           <Emoji e={p.icon || "🎯"} size={30} className="mt-0.5 shrink-0" />
           <div className="min-w-0 flex-1">
-            <h3 className="font-display text-[17px] font-semibold leading-snug text-ink [overflow-wrap:anywhere]">{p.title}</h3>
-            {p.description && <p className="mt-0.5 whitespace-pre-line text-[13px] leading-relaxed text-ink-2 [overflow-wrap:anywhere]">{p.description}</p>}
+            <h3 className="font-display text-[17px] font-semibold leading-snug text-ink [overflow-wrap:anywhere]">{inMine(p.title)}</h3>
+            {p.description && <p className="mt-0.5 whitespace-pre-line text-[13px] leading-relaxed text-ink-2 [overflow-wrap:anywhere]">{inMine(p.description)}</p>}
           </div>
           {p.can_edit && (
             <div className="-mr-2 -mt-1.5 flex shrink-0">

@@ -19,6 +19,16 @@ ok(wa.status === 200 && wa.body.linked === false && wa.body.status === 'disconne
 ok((await call('GET', '/whatsapp/status')).status === 401 && (await call('POST', '/whatsapp/connect', {})).status === 401, 'nobody gets the QR without signing in');
 ok((await call('GET', '/auth/setup-status')).body.needs_setup === false && (await call('POST', '/auth/setup-admin', { company_name: 'X2', full_name: 'Second', phone: '+905320000202' })).status === 403, 'the setup is closed after that');
 
+// no code can be sent: an owner is offered the QR, others are not ("%74" goes past login.mjs to the real server)
+const request = phone => call('POST', '/auth/reques%74', { phone });
+const member = (await call('POST', `/companies/${s.body.company.id}/members`, { full_name: 'Isci', phone: '+905320000209', role: 'manager' }, s.body.token)).status === 200;
+const [own, man, none] = await Promise.all(['+905320000201', '+905320000209', '+905320000208'].map(request));
+ok(own.status === 503 && own.body.reason === 'link_whatsapp', 'an owner without WhatsApp is asked to link it');
+ok(member && man.status === 503 && !man.body.reason && none.body.reason === 'not_registered', 'a manager or a stranger is not');
+ok((await call('POST', '/auth/whatsapp-link', { phone: '+905320000209' })).status === 403 && (await call('POST', '/auth/whatsapp-link', { phone: '+905320000208' })).status === 403, 'and cannot get the QR another way');
+const odd = await call('POST', '/auth/whatsapp-link/status', { id: 'x' });
+ok(odd.body.state === 'expired' && !odd.body.token, 'a made-up number of a scan opens nothing');
+
 ok((await fetch(API + '/auth/reset', { method: 'POST', headers: { 'x-reset-token': '' } })).status === 404, 'the reset address is closed when no token is set on the server');
 
 const l = cli();

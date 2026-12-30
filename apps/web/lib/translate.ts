@@ -5,7 +5,8 @@ import { api } from "@/lib/api";
 
 // What people wrote, in the language of the reader. The server has each text translated once (no key needed) and remembers it;
 // this device remembers it too. The original is never changed.
-const OFF = "tasker_translate_off", store = (lang: string) => `tasker_tr_${lang}`;
+const OFF = "tasker_translate_off", store = (lang: string) => `tasker_tr_2_${lang}`;
+const RETRY = 60e3;
 const cache: Record<string, Record<string, string>> = {};
 const asked = new Set<string>();
 const heard = new Set<() => void>();
@@ -13,7 +14,7 @@ let version = 0, queue = Promise.resolve(), pausedUntil = 0;
 const tell = () => { version++; heard.forEach((f) => f()); };
 
 function known(lang: string) {
-  if (!cache[lang]) { try { cache[lang] = JSON.parse(localStorage.getItem(store(lang)) || "{}"); } catch { cache[lang] = {}; } }
+  if (!cache[lang]) { try { localStorage.removeItem(`tasker_tr_${lang}`); cache[lang] = JSON.parse(localStorage.getItem(store(lang)) || "{}"); } catch { cache[lang] = {}; } }
   return cache[lang];
 }
 /** Azerbaijani for sure: the letter ə in a word that is no name */
@@ -31,18 +32,19 @@ export function forgetTranslations() {
 }
 
 async function ask(texts: string[], lang: string) {
-  if (Date.now() < pausedUntil) return;
+  if (Date.now() < pausedUntil) { texts.forEach((t) => asked.delete(lang + t)); return; }
   try {
     const r = await api<{ texts: (string | null)[] }>("POST", "/translate", { texts, lang });
     const have = known(lang);
-    r.texts.forEach((t, i) => { if (t) have[texts[i]] = t; });
+    r.texts.forEach((t, i) => { if (t) have[texts[i]] = t; else setTimeout(() => asked.delete(lang + texts[i]), RETRY); });
     const keys = Object.keys(have);
     for (const k of keys.slice(0, Math.max(0, keys.length - 1500))) delete have[k];
     try { localStorage.setItem(store(lang), JSON.stringify(have)); } catch {}
     tell();
   } catch {
     // the translator is down: the originals stay on the screen and we try again later
-    pausedUntil = Date.now() + 5 * 60e3;
+    pausedUntil = Date.now() + RETRY;
+    setTimeout(tell, RETRY + 500);
     texts.forEach((t) => asked.delete(lang + t));
   }
 }
@@ -60,6 +62,6 @@ export function useTranslated(texts: (string | null | undefined)[], lang: string
     const need = [...new Set((JSON.parse(key) as (string | null)[]).filter((t): t is string => Boolean(t && t.length <= 2000 && /\p{L}{2}/u.test(t) && !same(t, lang) && !have[t] && !asked.has(lang + t))))];
     need.forEach((t) => asked.add(lang + t));
     for (let i = 0; i < need.length; i += 25) { const part = need.slice(i, i + 25); queue = queue.then(() => ask(part, lang)); }
-  }, [key, lang, on]);
+  }, [key, lang, on, v]);
   return useCallback((t: string) => (on && !same(t, lang) && known(lang)[t]) || t, [on, lang, v]);
 }

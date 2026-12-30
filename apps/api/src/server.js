@@ -169,7 +169,7 @@ app.addHook('preValidation', async (req) => {
   if (req.body && typeof req.body === 'object') {
     req.body = sanitizePayload(req.body);
   }
-  if (p === '/auth/request' || p === '/auth/verify' || p === '/auth/setup-admin' || p === '/auth/reset') {
+  if (p === '/auth/request' || p === '/auth/whatsapp-link' || p === '/auth/verify' || p === '/auth/setup-admin' || p === '/auth/reset') {
     const key = `${p}:${req.ip}:${cleanPhone(req.body?.phone)}`;
     if (!authLimiter(key)) throw fail(429, 'Çox sayda cəhd edildi. Bir neçə dəqiqə sonra yenidən yoxlayın.');
   }
@@ -291,6 +291,7 @@ app.post('/auth/request', async (req) => {
                     on conflict (phone) do update set code=excluded.code, expires_at=excluded.expires_at, attempts=0`, [phone, codeHash, nowIso(OTP_MS)]);
   let viaWhatsapp = false;
   try {
+    await wa.ready();
     viaWhatsapp = await wa.sendText(
       phone,
       `Tasker giriş kodunuz: *${code}*\nBu kod 5 dəqiqə ərzində etibarlıdır. Kodu heç kimlə paylaşmayın.`
@@ -300,9 +301,34 @@ app.post('/auth/request', async (req) => {
   }
   if (!viaWhatsapp) {
     await pool.query('delete from otp_codes where phone=$1', [phone]);
-    throw fail(503, 'WhatsApp bağlantısı aktiv deyil. Admin ayarlarından WhatsApp qoşulmalıdır.');
+    // an owner can put it right on the spot; everybody else has to wait for one
+    throw fail(503, 'WhatsApp bağlantısı aktiv deyil. Admin ayarlarından WhatsApp qoşulmalıdır.', await realOwner(phone) ? 'link_whatsapp' : undefined);
   }
   return { sent: true, via_whatsapp: true, expires_in: OTP_MS / 1000, resend_in: RESEND_MS / 1000 };
+});
+
+const realOwner = async phone => {
+  const p = await profileByPhone(pool, phone);
+  return p && (await pool.query(`select 1 from members where user_id=$1 and ${REAL_OWNER} limit 1`, [p.id])).rowCount ? p : null;
+};
+// WhatsApp is not connected, so no code can come: an owner scans a QR with the WhatsApp of their own number instead. That links the
+// system and shows that the number is theirs, exactly what a code would have shown (see linkAs).
+app.post('/auth/whatsapp-link', async (req) => {
+  const phone = cleanPhone(req.body?.phone);
+  if (!phone || !(await realOwner(phone))) throw fail(403, 'WhatsApp bağlantısı aktiv deyil. Admin ayarlarından WhatsApp qoşulmalıdır.');
+  if (await wa.ready(0)) throw fail(409, 'WhatsApp artıq qoşulub. Kod istəyin.', 'connected');
+  const id = wa.linkAs(phone);
+  if (!id) throw fail(429, 'Çox sayda cəhd edildi. Bir neçə dəqiqə sonra yenidən yoxlayın.');
+  return { id };
+});
+app.post('/auth/whatsapp-link/status', async (req) => {
+  const id = String(req.body?.id || ''), a = wa.linkState(id);
+  if (!a) return { state: 'expired' };
+  if (a.state !== 'done') return { state: a.state, qr_data_url: a.qr };
+  const user = await realOwner(a.phone);
+  wa.forgetLink(id);   // one sign-in for one scan
+  if (!user) throw fail(403, 'Bu nömrə sistemdə qeydiyyatdan keçməyib. Admin tərəfindən əlavə edilməlisiniz.');
+  return { state: 'done', token: jwt.sign({ sub: user.id }, JWT_SECRET, { expiresIn: '30d' }), user };
 });
 
 app.post('/auth/verify', async (req) => {
@@ -1680,7 +1706,7 @@ app.post('/ai/steps', async req => {
 app.post('/translate', async req => {
   const list = req.body?.texts, lang = chatLang(req.body?.lang);
   if (!Array.isArray(list) || !list.length || list.length > 40 || list.some(t => typeof t !== 'string' || !t.trim() || t.length > 2000)) throw fail(400, 'texts required');
-  const co = await tx(req.uid, c => myCompany(c, req.uid)), hash = list.map(t => createHash('sha256').update(t).digest('hex'));
+  const co = await tx(req.uid, c => myCompany(c, req.uid)), hash = list.map(t => createHash('sha256').update('2:' + t).digest('hex'));   // 2: answers from before Azerbaijani and Turkish were told apart are not used
   const known = new Map((await pool.query('select hash, text from translations where company_id=$1 and lang=$2 and hash in (select value from json_each($3))', [co, lang, JSON.stringify(hash)])).rows.map(r => [r.hash, r.text]));
   if (lang === 'az') list.forEach((t, i) => surelyAz(t) && known.set(hash[i], t));   // nothing to translate, also when an older answer reworded it
   const todo = [...new Set(hash)].filter(h => !known.has(h));

@@ -5,7 +5,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { fromBakuInput, playAlarmSound, toBakuInput, type AlarmSound } from "@/lib/alarms";
 import { api, type ApiTask } from "@/lib/api";
 import { pushState } from "@/lib/push";
-import { ui } from "@/lib/ui";
+import { useTranslated } from "@/lib/translate";
+import { ui, uiLang } from "@/lib/ui";
 
 /** ring: the reminder on the server that rang; without it the task itself is starting now. */
 export type Alarm = { ring?: string; task_id: string | null; title: string; subtitle: string; sound: AlarmSound; nag: boolean };
@@ -92,6 +93,7 @@ export function AlarmCenter({ tasks, meId, onOpenTask, onChanged, onError }: Pro
     }
   }
 
+  const inMine = useTranslated(list.map((x) => x.title), uiLang());
   if (!list.length) return null;
   const [a, ...rest] = list, task = tasks.find((t) => t.id === a.task_id);
   const nextMorning = () => {   // the next 09:00
@@ -105,7 +107,7 @@ export function AlarmCenter({ tasks, meId, onOpenTask, onChanged, onError }: Pro
         <span className="mt-0.5 grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white/10"><BellRing size={18} aria-hidden="true" /></span>
         <div className="min-w-0 flex-1">
           <div className="line-clamp-3 text-[15px] font-semibold leading-snug [overflow-wrap:anywhere]">
-            {task ? <button type="button" onClick={() => onOpenTask(task)} className="text-left underline-offset-2 hover:underline">{a.title}</button> : a.title}
+            {task ? <button type="button" onClick={() => onOpenTask(task)} className="text-left underline-offset-2 hover:underline">{inMine(a.title)}</button> : inMine(a.title)}
           </div>
           <div className="mt-0.5 text-[12.5px] leading-snug text-white/75 tabular">{a.subtitle}{a.nag && <> · {ui("Cavab verənə qədər çalır")}</>}</div>
           <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[12.5px] font-medium">
@@ -122,7 +124,7 @@ export function AlarmCenter({ tasks, meId, onOpenTask, onChanged, onError }: Pro
           <ul className="max-h-36 overflow-y-auto">
             {rest.map((x) => (
               <li key={keyOf(x)} className="flex items-center gap-2 py-1">
-                <span className="min-w-0 flex-1 truncate">{x.title}</span>
+                <span className="min-w-0 flex-1 truncate">{inMine(x.title)}</span>
                 <span className="shrink-0 text-white/60 tabular">{x.subtitle.split(" | ").pop()}</span>
                 <button type="button" disabled={busy} onClick={() => answer([x], { action: "ok" })} className="shrink-0 rounded-lg px-2 py-1 text-white/80 hover:bg-white/10">{ui("Gördüm")}</button>
               </li>

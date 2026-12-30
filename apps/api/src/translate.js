@@ -29,6 +29,24 @@ export function readAnswer(answer, texts, lang) {
 export const misread = (text, from, spoken = []) => typeof from === 'string' && !['az', 'tr', 'ru', ...spoken].includes(from)
   && (from !== 'en' || text.trim().split(/\s+/).length < 2);
 
+// Azerbaijani and Turkish are often taken for each other, and then "sabah" (tomorrow) becomes "morning". Words that only one of them has decide.
+const word = list => new RegExp(`(?<!\\p{L})(?:${list})`, 'u');
+const AZ = word('iclas|anbar|sosial|hesabat|yoxla|tapşır|faktura|layih|dizayn|sayt[ıa]|avtomobil|üçün|yox(?!\\p{L})|çox(?!\\p{L})|xahiş|qiym|sifariş|kassa|axşam|sorğu|çatdır|raport|xatırla|bazar ert'), AZ_TIME = /\d-(?:da|dan|a|ya)(?!\p{L})/u;
+const TR = word('yarın|toplantı|müşteri|için(?!\\p{L})|ile(?!\\p{L})|değil|yok(?!\\p{L})|çok(?!\\p{L})|fatura|rapor(?!t)|gönder|ödeme|akşam|sipariş|şirket|proje|belge|kontrol et|hatırla');
+export const written = text => {
+  const t = text.toLocaleLowerCase('tr'), az = t.includes('ə') || AZ.test(t) || AZ_TIME.test(t), tr = TR.test(t) || /\d['’](?:da|de|te|ta|a|e|ye|ya)(?!\p{L})/u.test(t);
+  return az === tr ? null : az ? 'az' : 'tr';
+};
+/** the language to ask again in, or null when the service guessed well enough */
+export function origin(text, from, spoken = []) {
+  const sure = ['az', 'tr'].includes(from) || misread(text, from, spoken) ? written(text) : null;
+  if (sure) return sure === from ? null : sure;
+  return misread(text, from, spoken) ? 'az' : null;
+}
+const NOUN = /(?:^|\s)(?:yemek|ekmek|kaymak|çakmak|parmak|ırmak|yemək|çörək|barmaq)$/iu;
+/** "Hesabat hazırla" is a request: "Rapor hazırla", not "Rapor hazırlamak" */
+export const asRequest = (text, out, lang) => (lang === 'tr' || lang === 'az') && out && !/m[aeə][kq][.!]?$/iu.test(text.trim()) && !NOUN.test(out) && /\p{L}{2}m[aeə][kq]$/u.test(out) ? out.replace(/m[aeə][kq]$/u, '') : out;
+
 async function send(texts, from, lang) {
   const r = await fetch(`${URL_}?client=gtx&sl=${from}&tl=${lang}&format=text`, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000), body: new URLSearchParams(texts.map(t => ['q', t])),
@@ -42,12 +60,14 @@ export async function translateFree(texts, lang, spoken = []) {
   for (const part of parts(texts)) {
     try {
       const answer = await send(part, 'auto', lang), done = readAnswer(answer, part, lang);
-      const again = part.map((t, i) => i).filter(i => misread(part[i], answer[i]?.[1], spoken));
-      if (again.length) {
-        const list = again.map(i => part[i]), better = lang === 'az' ? list : readAnswer(await send(list, 'az', lang), list, lang);
+      const real = part.map((t, i) => origin(t, answer[i]?.[1], spoken));
+      for (const from of ['az', 'tr']) {
+        const again = real.flatMap((r, i) => (r === from ? [i] : []));
+        if (!again.length) continue;
+        const list = again.map(i => part[i]), better = lang === from ? list : readAnswer(await send(list, from, lang), list, lang);
         again.forEach((i, k) => { done[i] = better[k] ?? done[i]; });
       }
-      out.push(...done);
+      out.push(...done.map((d, i) => (d === part[i] ? d : asRequest(part[i], d, lang))));
     } catch (e) {
       restUntil = Date.now() + REST_MS;
       if (!out.some(Boolean)) throw e;
