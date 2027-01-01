@@ -585,7 +585,7 @@ export function LeylaVoiceModal({ open, starter = "", talk = false, onClose, mem
       rec.continuous = !isMobile || isNative();
       rec.words = members.map((m) => m.full_name);   // only the phone app reads it
       rec.maxAlternatives = 5;
-      buildSpeechGrammar(rec, members);
+      buildSpeechGrammar(rec, members, lang);
 
       rec.onstart = () => {
         if (recRef.current !== rec) return;
@@ -605,11 +605,11 @@ export function LeylaVoiceModal({ open, starter = "", talk = false, onClose, mem
         sessionParts = [];
         for (let i = 0; i < e.results.length; i++) {
           const r = e.results[i];
-          const chunk = pickBestAlternative(r, members);
+          const chunk = pickBestAlternative(r, members, lang);
           if (!chunk) continue;
           sessionParts.push([...new Set([chunk, ...Array.from({ length: r.length }, (_, k) => String(r[k]?.transcript || "").trim())])].filter(Boolean));
-          if (r.isFinal) finalPart += (finalPart ? " " : "") + cleanSpokenTranscript(chunk, members);
-          else interimPart += (interimPart ? " " : "") + cleanSpokenTranscript(chunk, members);
+          if (r.isFinal) finalPart += (finalPart ? " " : "") + cleanSpokenTranscript(chunk, members, lang);
+          else interimPart += (interimPart ? " " : "") + cleanSpokenTranscript(chunk, members, lang);
         }
         partsRef.current = [...doneParts, ...sessionParts];
         sessionFinal = finalPart;
@@ -666,7 +666,7 @@ export function LeylaVoiceModal({ open, starter = "", talk = false, onClose, mem
       rec.onend = () => {
         if (recRef.current !== rec) return;
         recRef.current = null;
-        const tail = cleanSpokenTranscript([sessionFinal, sessionInterim].filter(Boolean).join(" "), members);
+        const tail = cleanSpokenTranscript([sessionFinal, sessionInterim].filter(Boolean).join(" "), members, lang);
         if (tail) {
           committedTextRef.current = [committedTextRef.current, tail].filter(Boolean).join(" ");
           setText(committedTextRef.current);

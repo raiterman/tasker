@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createDb, uuid, nowIso } from './db.js';
 import { createWhatsApp } from './whatsapp.js';
 import { sampleSecrets, otpCode, hashOtp, verifyOtpHash, encryptKey, safeDecrypt as decryptKey, isEncrypted, sanitizePayload, createRateLimiter } from './security.js';
-import { sttConfig, sttConfigs, transcribe, fixTranscript, isNoise, mendSpeech, STT_PRESETS } from './parse.js';
+import { AZ_STT_PROMPT, sttConfig, sttConfigs, transcribe, fixTranscript, isNoise, mendSpeech, STT_PRESETS } from './parse.js';
 import { chatLang, chatText, shiftLabel, ruleText, allDayText } from './chat-lang.js';
 import { synthesize } from './tts.js';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -1189,23 +1189,43 @@ app.post('/companies/:id/stt/test', async req => {
 });
 
 app.post('/transcribe', { bodyLimit: 12 * 1024 * 1024 }, async req => {
-  const co = await tx(req.uid, c => myCompany(c, req.uid));
-  const cfgs = sttConfigs(await aiConfig(co), await sttRow(co));
+  const { co, members, branches, titles } = await tx(req.uid, async c => {
+    const co = await myCompany(c, req.uid);
+    const [members, branchRows, tasks] = await Promise.all([
+      companyMembers(c, co),
+      c.query('select name from branches where company_id=$1 limit 40', [co]).catch(() => ({ rows: [] })),
+      openTasks(c, req.uid, co).catch(() => []),
+    ]);
+    return { co, members, branches: branchRows.rows, titles: [...new Set(tasks.map(t => t.title))] };
+  });
+  const aiCfg = await aiConfig(co);
+  const cfgs = sttConfigs(aiCfg, await sttRow(co));
   if (!cfgs.length) throw fail(501, NO_STT);
   const audio = Buffer.from(String(req.body?.audio || ''), 'base64');
   if (audio.length < 200) throw fail(400, 'Səs yazısı boşdur');
   const lang = /^(az|tr|ru|en|de|fr)$/.test(req.body?.lang || '') ? req.body.lang : '';
-  // member names as a hint, so Whisper spells "Nurlana", "Aysel" the way the company writes them
-  const names = (await pool.query(`select distinct p.full_name n from members m join profiles p on p.id=m.user_id where m.company_id=$1 limit 60`, [co]).catch(() => ({ rows: [] }))).rows.map(r => r.n).filter(Boolean);
-  const VOCAB = { az: 'Tapşırığı tapşır, xatırlat, hesabat, anbar, filial, çərşənbə, sabah, saat. ', tr: 'Görev ata, hatırlat, rapor, depo, şube. ', ru: 'Задача, поручи, напомни, отчёт, склад, филиал. ', en: 'Task, assign, remind me, report, stock, branch. ', de: 'Aufgabe, zuweisen, erinnere mich, Bericht, Lager, Filiale. ', fr: 'Tâche, attribue, rappelle-moi, rapport, stock, agence. ' };
-  const prompt = ((VOCAB[lang] || '') + (names.length ? names.join(', ') + '.' : '')).trim();
+  // member and team names as a hint, so Whisper spells them the way the company writes them
+  const hints = [...members.map(r => r.full_name), ...branches.map(b => b.name)].filter(Boolean).slice(0, 60);
+  const VOCAB = { az: AZ_STT_PROMPT, tr: 'Görev ata, hatırlat, rapor, depo, şube. ', ru: 'Задача, поручи, напомни, отчёт, склад, филиал. ', en: 'Task, assign, remind me, report, stock, branch. ', de: 'Aufgabe, zuweisen, erinnere mich, Bericht, Lager, Filiale. ', fr: 'Tâche, attribue, rappelle-moi, rapport, stock, agence. ' };
+  const prompt = ((VOCAB[lang] || '') + (hints.length ? hints.join(', ') + '.' : '')).trim();
   let last;
   for (const cfg of cfgs) { // our own Whisper first; the company's key if it is down
     for (let again = 0; again < 2; again++) {
       try {
-        const text = fixTranscript(await transcribe(cfg, audio, String(req.body?.mime || 'audio/webm'), lang, prompt), lang);
-        if (isNoise(text)) throw fail(422, 'Səs eşidilmədi. Mikrofona yaxın danışıb yenidən cəhd edin.');
-        return { text, source: cfg.source };
+        const cleaned = fixTranscript(await transcribe(cfg, audio, String(req.body?.mime || 'audio/webm'), lang, prompt), lang);
+        if (isNoise(cleaned)) throw fail(422, 'Səs eşidilmədi. Mikrofona yaxın danışıb yenidən cəhd edin.');
+        let text = cleaned;
+        let ai_mended = false;
+        const mendCfg = aiCfg || envConfig();
+        if (req.body?.ai_fix !== false && mendCfg) {
+          try {
+            const fixed = await mendSpeech(mendCfg, [cleaned], { lang: lang || 'az', members, branches, titles });
+            if (fixed && fixed !== cleaned) { text = fixed; ai_mended = true; }
+          } catch (me) {
+            req.log.warn({ err: me.message }, 'transcribe ai refine skipped');
+          }
+        }
+        return { text, source: cfg.source, ai_mended };
       } catch (e) {
         if (e.statusCode === 422) throw e;
         last = e; req.log.warn({ source: cfg.source, err: e.message }, 'stt failed');
@@ -1217,19 +1237,30 @@ app.post('/transcribe', { bodyLimit: 12 * 1024 * 1024 }, async req => {
   throw fail(502, explainError(last).error);
 });
 
-// the words as they were heard → the words as they were meant. Without an AI, or when it is slow, the first hearing comes back.
+// the words as they were heard → the words as they were meant. Pre-cleaned with AZ rules, then refined by the system AI.
 const hearings = v => [...new Set((Array.isArray(v) ? v : []).map(t => String(t || '').trim().slice(0, MAX_TEXT)).filter(Boolean))].slice(0, 5);
 app.post('/transcribe/fix', async req => {
-  const heard = hearings(req.body?.heard), lang = chatLang(req.body?.lang);
-  if (!heard.length) throw fail(400, 'Səs yazısı boşdur');
-  const { co, members, titles } = await tx(req.uid, async c => {
+  const rawHeard = hearings(req.body?.heard), lang = chatLang(req.body?.lang);
+  if (!rawHeard.length) throw fail(400, 'Səs yazısı boşdur');
+  const heard = [...new Set(rawHeard.map(h => fixTranscript(h, lang)).filter(Boolean))];
+  const { co, members, branches, titles } = await tx(req.uid, async c => {
     const co = await myCompany(c, req.uid);
-    return { co, members: await companyMembers(c, co), titles: [...new Set((await openTasks(c, req.uid, co)).map(t => t.title))] };
+    const [members, branchRows, tasks] = await Promise.all([
+      companyMembers(c, co),
+      c.query('select name from branches where company_id=$1 limit 40', [co]).catch(() => ({ rows: [] })),
+      openTasks(c, req.uid, co).catch(() => []),
+    ]);
+    return { co, members, branches: branchRows.rows, titles: [...new Set(tasks.map(t => t.title))] };
   });
   const cfg = (await aiConfig(co)) || envConfig();
-  if (!cfg) return { text: heard[0], mended: false };
-  try { const text = await mendSpeech(cfg, heard, { lang, members, titles }); return { text, mended: text !== heard[0] }; }
-  catch (e) { req.log.warn({ err: e.message }, 'speech was not mended'); return { text: heard[0], mended: false }; }
+  if (!cfg) return { text: heard[0], mended: heard[0] !== rawHeard[0], source: 'rules' };
+  try {
+    const text = await mendSpeech(cfg, heard, { lang, members, branches, titles });
+    return { text, mended: text !== rawHeard[0], source: text !== heard[0] ? 'ai' : 'rules' };
+  } catch (e) {
+    req.log.warn({ err: e.message }, 'speech was not mended');
+    return { text: heard[0], mended: heard[0] !== rawHeard[0], source: 'rules' };
+  }
 });
 
 // Leyla's reply → speech (free neural voices, no key)

@@ -1,4 +1,5 @@
 import { api, type ApiMember } from "@/lib/api";
+import { AZ_JSGF_VOCAB, fixAzTranscript, scoreAzAlternative } from "@/lib/az-voice";
 
 export function normPhonetic(s: string): string {
   return s
@@ -122,7 +123,7 @@ export function correctMemberNames(raw: string, members: ApiMember[]): string {
   return tokens.join("");
 }
 
-export function cleanSpokenTranscript(raw: string, members: ApiMember[]): string {
+export function cleanSpokenTranscript(raw: string, members: ApiMember[], lang = "az"): string {
   if (!raw) return "";
   let out = raw.replace(/\s+/g, " ").trim();
 
@@ -137,22 +138,29 @@ export function cleanSpokenTranscript(raw: string, members: ApiMember[]): string
     .replace(/\b([01]?\d|2[0-3])\s+(sıfır\s*sıfır|00)\b/gi, "$1:00")
     .replace(/\s+([,.;:!?])/g, "$1");
 
+  if (/^az/i.test(lang)) {
+    out = fixAzTranscript(out);
+  }
+
   return correctMemberNames(out, members).trim();
 }
 
-export function buildSpeechGrammar(rec: any, members: ApiMember[]): void {
+export function buildSpeechGrammar(rec: any, members: ApiMember[], lang = "az"): void {
   try {
     const SGL =
       typeof window !== "undefined"
         ? (window as any).SpeechGrammarList || (window as any).webkitSpeechGrammarList
         : null;
     if (!SGL || !rec) return;
-    const vocab = [
-      "sabah", "bu gün", "bugün", "təcili", "vacib", "xatırlat", "hər gün", "həftəlik",
-      "saat", "dəq", "dəqiqə", "yarım saat",
-      ...members.map((m) => m.full_name.trim()).filter(Boolean),
-    ];
-    const unique = [...new Set(vocab.map((w) => w.replace(/[;|]/g, "")))];
+    const baseVocab = /^az/i.test(lang)
+      ? AZ_JSGF_VOCAB
+      : ["sabah", "bu gün", "bugün", "təcili", "vacib", "xatırlat", "hər gün", "həftəlik", "saat", "dəq", "dəqiqə", "yarım saat"];
+    const memberNames = members.flatMap((m) => {
+      const full = String(m.full_name || "").trim();
+      const first = full.split(/\s+/)[0] || "";
+      return [full, first].filter(Boolean);
+    });
+    const unique = [...new Set([...baseVocab, ...memberNames].map((w) => w.replace(/[;|]/g, "")).filter(Boolean))];
     const grammar = `#JSGF V1.0; grammar tasker; public <term> = ${unique.join(" | ")} ;`;
     const list = new SGL();
     list.addFromString(grammar, 1);
@@ -160,24 +168,25 @@ export function buildSpeechGrammar(rec: any, members: ApiMember[]): void {
   } catch {}
 }
 
-export function pickBestAlternative(result: any, members: ApiMember[]): string {
+export function pickBestAlternative(result: any, members: ApiMember[], lang = "az"): string {
   if (!result || !result.length) return "";
+  const isAz = /^az/i.test(lang);
   let bestText = String(result[0]?.transcript || "").trim();
-  let bestConf = Number(result[0]?.confidence || 0);
-  let matchedMember = bestText ? correctMemberNames(bestText, members) !== bestText : false;
+  let bestScore =
+    Number(result[0]?.confidence || 0) +
+    (bestText && correctMemberNames(bestText, members) !== bestText ? 0.35 : 0) +
+    (isAz ? scoreAzAlternative(bestText) : 0);
 
   for (let k = 1; k < result.length; k++) {
     const alt = String(result[k]?.transcript || "").trim();
     if (!alt) continue;
     const conf = Number(result[k]?.confidence || 0);
-    const hasMember = correctMemberNames(alt, members) !== alt;
-    if (hasMember && !matchedMember) {
+    const memberBonus = correctMemberNames(alt, members) !== alt ? 0.35 : 0;
+    const azBonus = isAz ? scoreAzAlternative(alt) : 0;
+    const total = conf + memberBonus + azBonus;
+    if (total > bestScore + 0.03) {
       bestText = alt;
-      bestConf = conf;
-      matchedMember = true;
-    } else if (hasMember === matchedMember && conf > bestConf + 0.04) {
-      bestText = alt;
-      bestConf = conf;
+      bestScore = total;
     }
   }
   return bestText;
