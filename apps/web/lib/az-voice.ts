@@ -185,24 +185,25 @@ export function normalizeAzSpokenNumbers(raw: string): string {
     return `saat ${hh}:${mm}`;
   });
 
-  // "saat on dörd otuz" / "saat doqquz sıfır beş" / "saat üç qırx beş" -> "saat 14:30" / "saat 9:05" / "saat 3:45"
+  // "saat on dörd otuzda" / "saat doqquz sıfır beşdə" / "saat üç qırx beş" -> "saat 14:30-da" / "saat 9:05-də" / "saat 3:45"
   const clockWithMin = new RegExp(
-    `\\bsaat\\s+${numPhrase}\\s+(yar[ıi]m|s[ıi]f[ıi]r\\s+(?:${Object.keys(AZ_ONES).join("|")})|s[ıi]f[ıi]r\\s*s[ıi]f[ıi]r|(?:${AZ_ALL_NUM_WORD})(?:\\s+(?:${Object.keys(AZ_ONES).join("|")}))?)(?![\\p{L}\\d])`,
+    `\\bsaat\\s+${numPhrase}\\s+(yar[ıi]m|s[ıi]f[ıi]r\\s+(?:${Object.keys(AZ_ONES).join("|")})|s[ıi]f[ıi]r\\s*s[ıi]f[ıi]r|(?:${AZ_ALL_NUM_WORD})(?:\\s+(?:${Object.keys(AZ_ONES).join("|")}))?)(?:['’-]?([dt][əea]|y?[əea]))?(?![\\p{L}\\d])`,
     "giu",
   );
-  out = out.replace(clockWithMin, (full, hPhrase, mPhrase) => {
+  out = out.replace(clockWithMin, (full, hPhrase, mPhrase, suf) => {
     const h = parseAzNumberPhrase(hPhrase);
     if (h === null || h < 0 || h > 23) return full;
     const ml = String(mPhrase).toLocaleLowerCase("az-AZ").replace(/\s+/g, " ").trim();
-    if (/^yar[ıi]m$/.test(ml)) return `saat ${h}:30`;
-    if (/^s[ıi]f[ıi]r\s*s[ıi]f[ıi]r$/.test(ml)) return `saat ${h}:00`;
+    const cleanSuf = suf ? `-${suf.toLocaleLowerCase("az-AZ")}` : "";
+    if (/^yar[ıi]m$/.test(ml)) return `saat ${h}:30${cleanSuf}`;
+    if (/^s[ıi]f[ıi]r\s*s[ıi]f[ıi]r$/.test(ml)) return `saat ${h}:00${cleanSuf}`;
     const zeroOne = ml.match(/^s[ıi]f[ıi]r\s+(.+)$/);
     if (zeroOne) {
       const m = parseAzNumberPhrase(zeroOne[1]);
-      if (m !== null && m >= 0 && m <= 9) return `saat ${h}:0${m}`;
+      if (m !== null && m >= 0 && m <= 9) return `saat ${h}:0${m}${cleanSuf}`;
     }
     const m = parseAzNumberPhrase(ml);
-    if (m !== null && m >= 10 && m <= 59) return `saat ${h}:${m}`;
+    if (m !== null && m >= 10 && m <= 59) return `saat ${h}:${m}${cleanSuf}`;
     return full;
   });
 
