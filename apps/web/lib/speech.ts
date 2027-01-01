@@ -19,6 +19,9 @@ export function setVoiceReply(on: boolean) {
 export function stopSpeaking() {
   turn += 1;
   audio?.pause();
+  try {
+    if (typeof window !== "undefined" && "speechSynthesis" in window) window.speechSynthesis.cancel();
+  } catch {}
 }
 
 /** Call inside a click or key handler, before waiting for the reply. */
@@ -39,9 +42,20 @@ export function sentences(text: string): string[] {
   return out;
 }
 
-// Short months are read as they are written ("26 Ara"), so they are written out for the voice.
-const MONTHS: Record<string, string> = { Oca: "Ocak", Şub: "Şubat", Mar: "Mart", Nis: "Nisan", May: "Mayıs", Haz: "Haziran", Tem: "Temmuz", Ağu: "Ağustos", Eyl: "Eylül", Eki: "Ekim", Kas: "Kasım", Ara: "Aralık" };
-const readable = (text: string, lang: string) => (lang === "tr" ? text.replace(/(\d{1,2}) (Oca|Şub|Mar|Nis|May|Haz|Tem|Ağu|Eyl|Eki|Kas|Ara)(?!\p{L})/gu, (_, d, m) => `${d} ${MONTHS[m]}`) : text);
+// Short months and units are written out so neural voices pronounce dates naturally in both AZ and TR.
+const TR_MONTHS: Record<string, string> = { Oca: "Ocak", Şub: "Şubat", Mar: "Mart", Nis: "Nisan", May: "Mayıs", Haz: "Haziran", Tem: "Temmuz", Ağu: "Ağustos", Eyl: "Eylül", Eki: "Ekim", Kas: "Kasım", Ara: "Aralık" };
+const AZ_MONTHS: Record<string, string> = { yan: "yanvar", fev: "fevral", mar: "mart", apr: "aprel", may: "may", iyn: "iyun", iyl: "iyul", avq: "avqust", sen: "sentyabr", okt: "oktyabr", noy: "noyabr", dek: "dekabr" };
+const readable = (text: string, lang: string) => {
+  if (lang === "tr") {
+    return text.replace(/(\d{1,2}) (Oca|Şub|Mar|Nis|May|Haz|Tem|Ağu|Eyl|Eki|Kas|Ara)(?!\p{L})/gu, (_, d, m) => `${d} ${TR_MONTHS[m]}`);
+  }
+  if (lang === "az") {
+    return text
+      .replace(/(\d{1,2})\s+(yan|fev|mar|apr|may|iyn|iyl|avq|sen|okt|noy|dek)\.?(?!\p{L})/giu, (_, d, m) => `${d} ${AZ_MONTHS[m.toLocaleLowerCase("az-AZ")] || m}`)
+      .replace(/(\d+)\s*dəq\.?(?!\p{L})/giu, "$1 dəqiqə");
+  }
+  return text;
+};
 
 async function voiceOf(text: string, lang: string): Promise<Blob | null> {
   const r = await fetch(API_BASE + "/tts", {
@@ -53,13 +67,38 @@ async function voiceOf(text: string, lang: string): Promise<Blob | null> {
   return r.status === 204 ? null : r.blob();
 }
 
-/** Resolves when playback ends or is stopped; throws if the voice could not be loaded or played. */
+function browserFallbackSpeak(text: string, lang: string, mine: number): Promise<void> {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) return Promise.reject(new Error("Səs oxudula bilmədi"));
+  return new Promise((resolve, reject) => {
+    try {
+      window.speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = lang === "az" ? "az-AZ" : lang === "tr" ? "tr-TR" : lang === "ru" ? "ru-RU" : lang === "de" ? "de-DE" : lang === "fr" ? "fr-FR" : "en-US";
+      u.rate = 1.02;
+      u.onend = () => resolve();
+      u.onerror = () => (mine === turn ? reject(new Error("Səs oxudula bilmədi")) : resolve());
+      window.speechSynthesis.speak(u);
+    } catch (e) {
+      reject(e);
+    }
+  });
+}
+
+/** Resolves when playback ends or is stopped; falls back to browser speech if the neural voice server hiccups. */
 export async function speak(text: string, lang: string): Promise<void> {
   stopSpeaking();
   const mine = turn, parts = sentences(readable(text, lang));
   const get = (i: number) => { const p = i < parts.length ? voiceOf(parts[i], lang) : null; p?.catch(() => {}); return p; };
   for (let i = 0, next = get(0); next; i++) {
-    const blob = await next;
+    let blob: Blob | null = null;
+    try {
+      blob = await next;
+    } catch {
+      if (mine !== turn) return;
+      await browserFallbackSpeak(parts[i], lang, mine);
+      next = get(i + 1);
+      continue;
+    }
     if (mine !== turn) return;
     next = get(i + 1);
     if (blob) await play(blob, mine);

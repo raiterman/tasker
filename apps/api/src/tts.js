@@ -8,9 +8,17 @@ export const TTS_VOICES = {
   az: 'az-AZ-BanuNeural', tr: 'tr-TR-EmelNeural', ru: 'en-US-EmmaMultilingualNeural',
   en: 'en-US-AvaMultilingualNeural', de: 'de-DE-TanjaNeural', fr: 'fr-FR-YvetteNeural',
 };
+// Backup native voices when the primary voice temporarily throttles or drops the connection
+export const TTS_FALLBACK_VOICES = {
+  az: 'az-AZ-BabekNeural',
+  tr: 'tr-TR-AhmetNeural',
+};
 export const TTS_MAX = 1000;
-const CACHE_MAX = 40;
+const CACHE_MAX = 80;
 const cache = new Map();
+
+const AZ_MONTHS = ['yanvar', 'fevral', 'mart', 'aprel', 'may', 'iyun', 'iyul', 'avqust', 'sentyabr', 'oktyabr', 'noyabr', 'dekabr'];
+const AZ_MONTH_SHORT = { yan: 'yanvar', fev: 'fevral', mar: 'mart', apr: 'aprel', may: 'may', iyn: 'iyun', iyl: 'iyul', avq: 'avqust', sen: 'sentyabr', okt: 'oktyabr', noy: 'noyabr', dek: 'dekabr' };
 
 // the language chosen in the app decides; a name such as "Rəşad" in a Turkish reply must not switch the voice
 export const pickVoice = lang => (Object.hasOwn(TTS_VOICES, lang) ? TTS_VOICES[lang] : TTS_VOICES.az);
@@ -31,19 +39,54 @@ export function speechText(raw) {
   return cut.slice(0, Math.max(cut.lastIndexOf('. ') + 1, cut.lastIndexOf(' '), 1)).trim();
 }
 
+/** Language-specific pronunciation polish so neural voices read dates, times, ratios and units naturally. */
+export function pronounceText(text, lang = 'az') {
+  if (!text || lang !== 'az') return text;
+  let out = text
+    // 05.01.2027 or 23.12 -> "5 yanvar 2027" / "23 dekabr"
+    .replace(/(?<!\d)(0?[1-9]|[12]\d|3[01])\.(0?[1-9]|1[0-2])(?:\.(\d{4}))?(?!\d)/g, (_, d, m, y) => {
+      const month = AZ_MONTHS[Number(m) - 1];
+      return month ? `${Number(d)} ${month}${y ? ' ' + y : ''}` : _;
+    })
+    // 23 Dek / 5 yan -> 23 dekabr / 5 yanvar
+    .replace(/(?<!\d)(\d{1,2})\s+(yan|fev|mar|apr|may|iyn|iyl|avq|sen|okt|noy|dek)\.?(?!\p{L})/giu, (_, d, m) => {
+      const full = AZ_MONTH_SHORT[m.toLocaleLowerCase('az-AZ')];
+      return full ? `${Number(d)} ${full}` : _;
+    })
+    // Step progress: "2/3" or "2/3 addım" -> "3 addımdan 2-si"
+    .replace(/(?<!\d)(\d+)\s*\/\s*(\d+)(?:\s+add[ıi]m)?(?=$|[.,!?\s])/giu, '$2 addımdan $1-si')
+    // Common abbreviations & units
+    .replace(/(?<![\p{L}])və\s+s\.(?![\p{L}])/giu, 'və sair')
+    .replace(/(?<!\d)(\d+)\s*(?:dəq|deq|dk)\.?(?![\p{L}])/giu, '$1 dəqiqə')
+    .replace(/(?<!\d)(\d+)\s*d(?=\s|$|[.,!?])/gu, '$1 dəqiqə')
+    .replace(/(?<![\p{L}])AI(?![\p{L}])/g, 'süni intellekt')
+    // Clean exact hours "15:00" -> "15" only when preceded by "saat"
+    .replace(/\bsaat\s+([01]?\d|2[0-3]):00\b/giu, 'saat $1')
+    // Natural pause for em/en dashes and stray double spaces
+    .replace(/\s+[–—]\s+/g, ', ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (out.length <= TTS_MAX) return out;
+  const cut = out.slice(0, TTS_MAX);
+  return cut.slice(0, Math.max(cut.lastIndexOf('. ') + 1, cut.lastIndexOf(' '), 1)).trim();
+}
+
 const escapeXml = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 export async function synthesize(raw, lang) {
-  const text = speechText(raw);
+  const cleaned = speechText(raw);
+  const text = pronounceText(cleaned, lang);
   if (!/[\p{L}\p{N}]/u.test(text)) return null;
-  const voice = pickVoice(lang);
-  const key = voice + '\n' + text;
+  const primary = pickVoice(lang);
+  const fallback = Object.hasOwn(TTS_FALLBACK_VOICES, lang) ? TTS_FALLBACK_VOICES[lang] : null;
+  const key = primary + '\n' + text;
   const hit = cache.get(key);
   if (hit) return hit;
-  // the service now and then drops the connection halfway so a failed try is repeated
+  // Try primary native voice twice, then fall back to the companion native voice if available
+  const plan = fallback ? [primary, primary, fallback] : [primary, primary, primary];
   let audio, lastError;
-  for (let i = 0; i < 3 && !audio; i++) {
-    try { audio = await speakOnce(voice, text); } catch (e) { lastError = e; }
+  for (const voice of plan) {
+    try { audio = await speakOnce(voice, text); if (audio) break; } catch (e) { lastError = e; }
   }
   if (!audio) throw lastError;
   if (cache.size >= CACHE_MAX) cache.delete(cache.keys().next().value);

@@ -224,20 +224,36 @@ export function ruleParse(text, members, senderId, now = new Date()) {
   const rg = cut(/(?<=^|[\s,(])(?:saat )?(\d{1,2})[:.](\d{2})(?:(?:-?(?:dan|den)\s*[-–]?\s*)|\s*[-–]\s*)(\d{1,2})[:.](\d{2})(?:-?(?:dek|qeder|kimi|a|e|da|de))?(?![a-z0-9])/)[0];
   if (rg && +rg[1] <= 23 && +rg[3] <= 23 && +rg[2] <= 59 && +rg[4] <= 59) duration_min = cleanDuration(((+rg[3] * 60 + +rg[4]) - (+rg[1] * 60 + +rg[2]) + 1440) % 1440);
   if (gapOf(repeat)) { if (duration_min) repeat.count = Math.min(Math.floor(duration_min * 60e3 / gapOf(repeat)) + 1, 60); }   // "10:00-18:00 her 2 saatte bir": the window of the pings, not a length
-  // "yarım saat", "30 dəqiqə", "1 saat", "for 2 hours" (not "1 saat sonra" / "30 dəqiqə əvvəl", those are handled elsewhere)
+  // "yarım saat", "saat yarım" (90 min), "iki yarım saat" (150 min), "30 dəqiqə", "1 saat", "for 2 hours"
   if (!duration_min) {
-    const d = cut(new RegExp(`\\b${NW} (deqiqe|dakika|saat)(?![a-z])(?! (sonra|evvel|once|icinde|erzinde|icerisinde|boyunca|qabaq))|\\bfor (\\d+) (minutes?|mins?|hours?)\\b|(?<=^|\\s)на (\\d+) (минут[а-я]*|час[а-я]*)`))[0];
-    if (d) { const q = d[1] ? num(d[1]) : +(d[4] || d[6]), u = d[2] || d[5] || d[7]; duration_min = cleanDuration(q * (/^(saat|hour|час)/.test(u) ? 60 : 1)); }
+    const halfPlus = cut(new RegExp(`\\b(?:${NW} )?yarim saat\\b|\\b(?:(${NW}) )?saat yarim\\b|\\b${NW} yarim saat\\b`))[0];
+    const d = !halfPlus && cut(new RegExp(`\\b${NW} (deqiqe|dakika|saat)(?![a-z])(?! (sonra|evvel|once|icinde|erzinde|icerisinde|boyunca|qabaq))|\\bfor (\\d+) (minutes?|mins?|hours?)\\b|(?<=^|\\s)на (\\d+) (минут[а-я]*|час[а-я]*)`))[0];
+    if (halfPlus) {
+      const mText = halfPlus[0];
+      if (/^yarim saat$/.test(mText)) duration_min = 30;
+      else {
+        const qWord = halfPlus[1] || halfPlus[2] || mText.split(' ')[0];
+        const base = qWord && qWord !== 'saat' && qWord !== 'yarim' ? num(qWord) : 1;
+        duration_min = cleanDuration((Number.isFinite(base) && base > 0 ? base : 1) * 60 + 30);
+      }
+    } else if (d) { const q = d[1] ? num(d[1]) : +(d[4] || d[6]), u = d[2] || d[5] || d[7]; duration_min = cleanDuration(q * (/^(saat|hour|час)/.test(u) ? 60 : 1)); }
   }
   const hm = rg ? [rg[0], undefined, rg[1], rg[2]] : cut(/(?<=^|[\s,(])(saat |at |by |в |до )?(\d{1,2})[:.](\d{2})(-?[a-z]+)?( qeder| kimi| dek|(?: -?da| -?de)(?![a-z]))?/)[0] || cut(/\bsaat (\d{1,2})(-?[a-z]+)?( qeder| kimi| dek|(?: -?da| -?de)(?![a-z]))?/)[0]
     // bare hour with a locative/until suffix: "sabah 10-da", "15-ə qədər" (L-023)
     || cut(/(?<=^|[\s,(])(\d{1,2})(-?(?:da|de|ta|te)|-?(?:a|e|ya|ye) (?:qeder|kimi|dek))(?![a-z0-9])/)[0];
   if (hm) { const hh = hm[3] !== undefined && /^\d+$/.test(hm[3] || '') ? [hm[2], hm[3]] : [hm[1], '0'];
     h = +hh[0]; mi = +hh[1]; if (!(h <= 23 && mi <= 59)) h = null; }
+  // Daypart defaults when user speaks "sabah səhər", "günorta", "axşam", "gecə" without an explicit hour
+  const daypartH = h === null
+    ? (cut(/\b(seher( tezden)?|sabahleyin|morning|утром)\b/).length ? 9
+      : cut(/\b(gunorta|oglen|noon|днем)\b/).length ? 13
+        : cut(/\b(axsam(ustu)?|aksam|evening|вечером)\b/).length ? 19
+          : cut(/\b(gece|tonight|ночью)\b/).length ? 21 : null)
+    : null;
   if (relMin) due = new Date(now.getTime() + num(relMin[1]) * (relMin[2] === 'saat' ? 3600_000 : 60_000));
   else if (relX !== null) due = new Date(now.getTime() + relX * 60_000);
-  else if (dayOff !== null || h !== null) {
-    due = fromLocal(L.getUTCFullYear(), L.getUTCMonth(), L.getUTCDate() + (dayOff ?? 0), h ?? 18, h !== null ? mi : 0);
+  else if (dayOff !== null || h !== null || daypartH !== null) {
+    due = fromLocal(L.getUTCFullYear(), L.getUTCMonth(), L.getUTCDate() + (dayOff ?? 0), h ?? daypartH ?? 18, h !== null ? mi : 0);
     if (dayOff === null && due < now) due = new Date(due.getTime() + 864e5); // "saat 9" already passed -> tomorrow
   }
 
@@ -275,7 +291,7 @@ export function ruleParse(text, members, senderId, now = new Date()) {
   }
 
   if (gapOf(repeat)) duration_min = null;
-  const priority = /(tecili|\bacil(en|dir)?\b|urgent|asap|cox vacib|срочно)/.test(n) ? 'urgent' : /(vacib|onemli|important|важно)/.test(n) ? 'high' : 'normal';
+  const priority = /(tecili|derhal|hemen|\bacil(en|dir)?\b|urgent|asap|cox vacib|срочно)/.test(n) ? 'urgent' : /(vacib|mutleq|ehemiyyetli|onemli|important|важно)/.test(n) ? 'high' : 'normal';
 
   // ── title: text minus the spans, then minus filler words
   const mask = [...text].map((c, i) => spans.some(([s0, s1]) => i >= s0 && i < s1) ? ' ' : c).join('');

@@ -15,7 +15,7 @@ const T = {
     aiDown: "Süni intellekt indi cavab vermədi. ",
     noVision: "Şəkli oxumaq üçün Ayarlarda şəkil oxuya bilən model qoşulmalıdır. İndilik siyahını mətn kimi yaza bilərsiniz.",
     badImage: "Şəkli oxuya bilmədim. ",
-    errors: {"credit": "Provayder hesabında balans bitib. Balansı artırın və ya Ayarlarda başqa model seçin."},
+    errors: {"credit": "Provayder hesabında balans bitib. Balansı artırın və ya Ayarlarda başqa model seçin.", "timeout": "Provayder vaxtında cavab vermədi. Bir az sonra yenidən cəhd edin və ya daha sürətli model seçin.", "connect": "Serverə qoşulmaq olmadı. API ünvanını yoxlayın.", "key": "API açarı yanlışdır və ya ləğv edilib. Açarı yoxlayın.", "forbidden": "Giriş qadağandır (403). Açarın icazələrini və IP limitini yoxlayın.", "notFound": "Model və ya ünvan tapılmadı. Siyahıdan başqa model seçin.", "limit": "İstifadə limiti dolub. Bir az sonra yenidən cəhd edin.", "model": "Bu model bu açarla işləmir. Başqa model seçin.", "server": "Provayder tərəfində xəta var. Bir az sonra yenidən cəhd edin.", "blocked": "Bu ünvan istifadə edilə bilməz: daxili şəbəkəyə aiddir və ya yanlışdır.", "other": "Gözlənilməz cavab gəldi. Yenidən cəhd edin və ya başqa model seçin."},
     ready: 'Tapşırıq hazırdır', nth: (i, n) => `Tapşırıq ${i}/${n}`, confirm: 'Təsdiqləyin.', noDate: 'tarixsiz',
     lastPick: (n, f) => `${n}: son seçiminizi götürdüm (${f}), lazımsa kartda dəyişin.`, many: (n, k) => `${n} adlı ${k} nəfər var, kartda kimin olduğunu seçin.`,
     edit: (n, a, by) => `Dəyişiklik: ${n} tapşırıq ${{ shift: 'vaxtı dəyişəcək', update: 'yenilənəcək', cancel: 'silinəcək', complete: 'tamamlanmış sayılacaq' }[a]}${by}. Yoxlayıb təsdiqləyin.`,

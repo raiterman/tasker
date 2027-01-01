@@ -56,6 +56,14 @@ const AZ_ASR_FIXES: Array<[RegExp, string]> = [
   [W("gondermek"), "göndərmək"],
   [W("zeng"), "zəng"],
   [W("reyler"), "rəylər"],
+  [W("sehf"), "səhv"],
+  [W("mutleq"), "mütləq"],
+  [W("derhal"), "dərhal"],
+  [W("texire"), "təxirə"],
+  [W("teqvim"), "təqvim"],
+  [W("emekdas"), "əməkdaş"],
+  [W("layihe"), "layihə"],
+  [W("serh"), "şərh"],
   [W("tecili"), "təcili"],
   [W("vacip"), "vacib"],
   [W("muddet"), "müddət"],
@@ -145,23 +153,57 @@ export function normalizeAzSpokenNumbers(raw: string): string {
   if (!raw) return "";
   let out = raw;
 
-  // "saat on dörd otuz" -> "saat 14:30"
-  const numPhrase = `((?:${AZ_ALL_NUM_WORD})(?:\\s+(?:${AZ_ALL_NUM_WORD}))?)`;
-  const clockWithMin = new RegExp(`\\bsaat\\s+${numPhrase}\\s+(yar[ıi]m|otuz|iyirmi|q[ıi]rx\\s*be[şs]|on\\s*be[şs]|s[ıi]f[ıi]r\\s*s[ıi]f[ıi]r)\\b`, "giu");
+  // Valid 1-2 word AZ number: either (tens + nonzero ones) or single (tens | ones). Prevents "doqquz sıfır" greed.
+  const nzOnes = Object.keys(AZ_ONES).filter((k) => AZ_ONES[k] > 0).join("|");
+  const tens = Object.keys(AZ_TENS).join("|");
+  const numPhrase = `((?:${tens})(?:\\s+(?:${nzOnes}))?|${AZ_ALL_NUM_WORD})`;
+
+  // Azerbaijani half-hour idiom: "saat beşin yarısı" -> "saat 4:30", "on ikinin yarısı" -> "11:30"
+  const halfBeforeRe = new RegExp(
+    `\\bsaat\\s+${numPhrase}(?:['’]?n?[ıiuü]n)\\s+yar[ıi]s[ıi](?![\\p{L}])`,
+    "giu",
+  );
+  out = out.replace(halfBeforeRe, (full, hPhrase) => {
+    const h = parseAzNumberPhrase(hPhrase);
+    if (h === null || h < 1 || h > 23) return full;
+    const prev = h === 1 ? 0 : h - 1;
+    return `saat ${prev}:30`;
+  });
+
+  // "saat on beşə beş dəqiqə qalmış" / "saat altıya on beş qalmış" -> "saat 14:55" / "saat 5:45"
+  const minsToRe = new RegExp(
+    `\\bsaat\\s+${numPhrase}(?:['’]?y?[əea])\\s+${numPhrase}(?:\\s+d[əe]qiq[əe])?\\s+qalm[ıi][şs](?![\\p{L}])`,
+    "giu",
+  );
+  out = out.replace(minsToRe, (full, hPhrase, mPhrase) => {
+    const h = parseAzNumberPhrase(hPhrase);
+    const m = parseAzNumberPhrase(mPhrase);
+    if (h === null || m === null || h < 1 || h > 23 || m < 1 || m > 59) return full;
+    const total = (h * 60 - m + 1440) % 1440;
+    const hh = Math.floor(total / 60);
+    const mm = String(total % 60).padStart(2, "0");
+    return `saat ${hh}:${mm}`;
+  });
+
+  // "saat on dörd otuz" / "saat doqquz sıfır beş" / "saat üç qırx beş" -> "saat 14:30" / "saat 9:05" / "saat 3:45"
+  const clockWithMin = new RegExp(
+    `\\bsaat\\s+${numPhrase}\\s+(yar[ıi]m|s[ıi]f[ıi]r\\s+(?:${Object.keys(AZ_ONES).join("|")})|s[ıi]f[ıi]r\\s*s[ıi]f[ıi]r|(?:${AZ_ALL_NUM_WORD})(?:\\s+(?:${Object.keys(AZ_ONES).join("|")}))?)(?![\\p{L}\\d])`,
+    "giu",
+  );
   out = out.replace(clockWithMin, (full, hPhrase, mPhrase) => {
     const h = parseAzNumberPhrase(hPhrase);
     if (h === null || h < 0 || h > 23) return full;
     const ml = String(mPhrase).toLocaleLowerCase("az-AZ").replace(/\s+/g, " ").trim();
-    const min = /yar[ıi]m|otuz/.test(ml)
-      ? "30"
-      : /iyirmi/.test(ml)
-        ? "20"
-        : /q[ıi]rx/.test(ml)
-          ? "45"
-          : /on\s*be/.test(ml)
-            ? "15"
-            : "00";
-    return `saat ${h}:${min}`;
+    if (/^yar[ıi]m$/.test(ml)) return `saat ${h}:30`;
+    if (/^s[ıi]f[ıi]r\s*s[ıi]f[ıi]r$/.test(ml)) return `saat ${h}:00`;
+    const zeroOne = ml.match(/^s[ıi]f[ıi]r\s+(.+)$/);
+    if (zeroOne) {
+      const m = parseAzNumberPhrase(zeroOne[1]);
+      if (m !== null && m >= 0 && m <= 9) return `saat ${h}:0${m}`;
+    }
+    const m = parseAzNumberPhrase(ml);
+    if (m !== null && m >= 10 && m <= 59) return `saat ${h}:${m}`;
+    return full;
   });
 
   // "saat on dörddə" / "saat on beşə" / "saat altıda" -> "saat 14:00-da"
@@ -247,4 +289,5 @@ export const AZ_JSGF_VOCAB = [
   "təcili", "vacib", "normal", "hesabat", "anbar", "sayım", "komanda", "görüş",
   "iclas", "zəng et", "göndər", "hazırla", "yoxla", "bitirsin", "müştəri", "təqdimat",
   "kassa", "ödəniş", "sənəd", "siyahı", "qeyd", "həftəlik", "gündəlik", "aylıq",
+  "hər səhər", "hər axşam", "səhər tezdən", "saat yarım", "dərhal", "mütləq", "təxirə sal", "əməkdaş", "layihə",
 ];
