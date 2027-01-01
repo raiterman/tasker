@@ -43,8 +43,8 @@ export function speechText(raw) {
 export function pronounceText(text, lang = 'az') {
   if (!text || lang !== 'az') return text;
   let out = text
-    // 05.01.2027 or 23.12 -> "5 yanvar 2027" / "23 dekabr"
-    .replace(/(?<!\d)(0?[1-9]|[12]\d|3[01])\.(0?[1-9]|1[0-2])(?:\.(\d{4}))?(?!\d)/g, (_, d, m, y) => {
+    // 05.01.2027 or 23.12 -> "5 yanvar 2027" / "23 dekabr" (never rewrite "saat 14.10")
+    .replace(/(?<!\bsaat\s)(?<!\d)(0?[1-9]|[12]\d|3[01])\.(0?[1-9]|1[0-2])(?:\.(\d{4}))?(?!\d)/giu, (_, d, m, y) => {
       const month = AZ_MONTHS[Number(m) - 1];
       return month ? `${Number(d)} ${month}${y ? ' ' + y : ''}` : _;
     })
@@ -53,8 +53,8 @@ export function pronounceText(text, lang = 'az') {
       const full = AZ_MONTH_SHORT[m.toLocaleLowerCase('az-AZ')];
       return full ? `${Number(d)} ${full}` : _;
     })
-    // Step progress: "2/3" or "2/3 addım" -> "3 addımdan 2-si"
-    .replace(/(?<!\d)(\d+)\s*\/\s*(\d+)(?:\s+add[ıi]m)?(?=$|[.,!?\s])/giu, '$2 addımdan $1-si')
+    // Step progress: "2/3 addım" -> "3 addımdan 2-si" (avoid rewriting fractions like "1/2 saat")
+    .replace(/(?<!\d)(\d+)\s*\/\s*(\d+)\s+add[ıi]m(?=$|[.,!?\s])/giu, '$2 addımdan $1-si')
     // Common abbreviations & units
     .replace(/(?<![\p{L}])və\s+s\.(?![\p{L}])/giu, 'və sair')
     .replace(/(?<!\d)(\d+)\s*(?:dəq|deq|dk)\.?(?![\p{L}])/giu, '$1 dəqiqə')

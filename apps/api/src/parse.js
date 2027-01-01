@@ -224,10 +224,11 @@ export function ruleParse(text, members, senderId, now = new Date()) {
   const rg = cut(/(?<=^|[\s,(])(?:saat )?(\d{1,2})[:.](\d{2})(?:(?:-?(?:dan|den)\s*[-–]?\s*)|\s*[-–]\s*)(\d{1,2})[:.](\d{2})(?:-?(?:dek|qeder|kimi|a|e|da|de))?(?![a-z0-9])/)[0];
   if (rg && +rg[1] <= 23 && +rg[3] <= 23 && +rg[2] <= 59 && +rg[4] <= 59) duration_min = cleanDuration(((+rg[3] * 60 + +rg[4]) - (+rg[1] * 60 + +rg[2]) + 1440) % 1440);
   if (gapOf(repeat)) { if (duration_min) repeat.count = Math.min(Math.floor(duration_min * 60e3 / gapOf(repeat)) + 1, 60); }   // "10:00-18:00 her 2 saatte bir": the window of the pings, not a length
-  // "yarım saat", "saat yarım" (90 min), "iki yarım saat" (150 min), "30 dəqiqə", "1 saat", "for 2 hours"
+  // "yarım saat", "saat yarım" (90 min), "iki yarım saat" (150 min), "30 dəqiqə", "1 saat" (never "... sonra/əvvəl")
   if (!duration_min) {
-    const halfPlus = cut(new RegExp(`\\b(?:${NW} )?yarim saat\\b|\\b(?:(${NW}) )?saat yarim\\b|\\b${NW} yarim saat\\b`))[0];
-    const d = !halfPlus && cut(new RegExp(`\\b${NW} (deqiqe|dakika|saat)(?![a-z])(?! (sonra|evvel|once|icinde|erzinde|icerisinde|boyunca|qabaq))|\\bfor (\\d+) (minutes?|mins?|hours?)\\b|(?<=^|\\s)на (\\d+) (минут[а-я]*|час[а-я]*)`))[0];
+    const notRel = '(?! (sonra|evvel|once|icinde|erzinde|icerisinde|boyunca|qabaq))';
+    const halfPlus = cut(new RegExp(`\\b(?:${NW} )?yarim saat\\b${notRel}|\\b(?:(${NW}) )?saat yarim\\b${notRel}|\\b${NW} yarim saat\\b${notRel}`))[0];
+    const d = !halfPlus && cut(new RegExp(`\\b${NW} (deqiqe|dakika|saat)(?![a-z])${notRel}|\\bfor (\\d+) (minutes?|mins?|hours?)\\b|(?<=^|\\s)на (\\d+) (минут[а-я]*|час[а-я]*)`))[0];
     if (halfPlus) {
       const mText = halfPlus[0];
       if (/^yarim saat$/.test(mText)) duration_min = 30;
